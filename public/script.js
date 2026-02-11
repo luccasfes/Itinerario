@@ -1,7 +1,12 @@
-// script.js - Lógica Principal OTIMIZADA PARA INDEXEDDB
+// script.js - LÓGICA PRINCIPAL (FIREBASE FIRESTORE E STORAGE)
+
+// 1. Importações do Firebase
+import { db, storage } from './firebase-config.js';
+import { collection, addDoc, getDocs, deleteDoc, doc, updateDoc, query, where } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+import { ref, uploadBytes, getDownloadURL, deleteObject } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js';
 
 // ==========================================
-// FUNÇÕES DE DEBOUNCE E HELPERS
+// FUNÇÕES UTILITÁRIAS
 // ==========================================
 function debounce(func, wait) {
     let timeout;
@@ -11,68 +16,15 @@ function debounce(func, wait) {
     };
 }
 
-// CORREÇÃO: Função essencial para exibir URLs de Arquivos ou Textos
-function getDisplayUrl(data) {
-    if (!data) return '';
-    if (typeof data === 'string') return data;
-    if (data instanceof File || data instanceof Blob) {
-        return URL.createObjectURL(data);
-    }
-    return '';
+// Helper para fazer upload de arquivos pro Firebase Storage
+async function uploadFileToStorage(file, pathFolder) {
+    if (!file) return null;
+    // Cria um nome único para não sobrescrever
+    const fileName = `${Date.now()}_${file.name.replace(/\s+/g, '_')}`;
+    const storageRef = ref(storage, `${pathFolder}/${fileName}`);
+    await uploadBytes(storageRef, file);
+    return await getDownloadURL(storageRef);
 }
-
-// ==========================================
-// MOCK DATABASE (IndexedDB Helpers)
-// ==========================================
-const DB_KEYS = {
-    TRIPS: 'nossas_viagens_trips',
-    PHOTOS: 'nossas_viagens_photos',
-    CHECKLIST: 'nossas_viagens_checklist',
-    PLACES: 'nossas_viagens_places'
-};
-
-const initDB = () => new Promise((resolve, reject) => {
-    const request = indexedDB.open('NossasViagensDB', 1);
-    request.onupgradeneeded = e => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains('store')) {
-            db.createObjectStore('store');
-        }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-});
-
-const saveLocalData = async (key, value) => {
-    const db = await initDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction('store', 'readwrite');
-        tx.objectStore('store').put(value, key);
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
-    });
-};
-
-const getLocalData = async (key) => {
-    const db = await initDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction('store', 'readonly');
-        const request = tx.objectStore('store').get(key);
-        request.onsuccess = () => resolve(request.result || []);
-        request.onerror = () => reject(request.error);
-    });
-};
-
-function generateId() {
-    return Date.now().toString(36) + Math.random().toString(36).substring(2);
-}
-
-const fileToBase64 = file => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.readAsDataURL(file);
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = error => reject(error);
-});
 
 const getCustomIcon = (iconClass = 'fa-map-marker-alt', color = '#e74c3c') => {
     return L.divIcon({
@@ -109,7 +61,6 @@ function showNotification(message, type = 'success') {
 
     const notification = document.createElement('div');
     notification.className = `notification ${type}`;
-    
     const icons = { success: 'fa-check-circle', error: 'fa-exclamation-circle', info: 'fa-info-circle' };
     
     notification.innerHTML = `
@@ -120,27 +71,19 @@ function showNotification(message, type = 'success') {
         </div>
         <button class="notification-close" onclick="this.parentElement.remove()"><i class="fas fa-times"></i></button>
     `;
-    
     container.appendChild(notification);
     setTimeout(() => { if (notification.parentElement) notification.remove(); }, 4000);
 }
 
+// Listeners básicos da UI...
 menuToggle.addEventListener('click', () => {
-    sidebar.classList.toggle('open');
-    sidebar.classList.toggle('closed');
-    if (window.innerWidth > 768) {
-        mainContent.classList.toggle('full-width');
-        menuToggle.classList.toggle('hidden');
-    }
+    sidebar.classList.toggle('open'); sidebar.classList.toggle('closed');
+    if (window.innerWidth > 768) { mainContent.classList.toggle('full-width'); menuToggle.classList.toggle('hidden'); }
 });
 
 closeSidebar.addEventListener('click', () => {
-    sidebar.classList.add('closed');
-    sidebar.classList.remove('open');
-    if (window.innerWidth > 768) {
-        mainContent.classList.add('full-width');
-        menuToggle.classList.remove('hidden');
-    }
+    sidebar.classList.add('closed'); sidebar.classList.remove('open');
+    if (window.innerWidth > 768) { mainContent.classList.add('full-width'); menuToggle.classList.remove('hidden'); }
 });
 
 themeToggle.addEventListener('click', () => {
@@ -150,8 +93,7 @@ themeToggle.addEventListener('click', () => {
     themeToggle.innerHTML = isLight ? '<i class="fas fa-sun"></i>' : '<i class="fas fa-moon"></i>';
 });
 
-const savedTheme = localStorage.getItem('theme');
-if (savedTheme === 'light') {
+if (localStorage.getItem('theme') === 'light') {
     document.body.classList.add('light-mode');
     themeToggle.innerHTML = '<i class="fas fa-sun"></i>';
 }
@@ -166,33 +108,37 @@ backToTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 's
 const exploreBtn = document.getElementById('exploreBtn');
 if (exploreBtn) exploreBtn.addEventListener('click', () => tripContainer.scrollIntoView({ behavior: 'smooth' }));
 
+
 // ==========================================
-// CARREGAMENTO DE VIAGENS
+// CARREGAMENTO DE VIAGENS (FIRESTORE)
 // ==========================================
 async function loadTrips() {
     try {
-        const trips = await getLocalData(DB_KEYS.TRIPS);
+        const querySnapshot = await getDocs(collection(db, "trips"));
+        let trips = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        
+        // Ordena por ano (descrescente)
         trips.sort((a, b) => b.year - a.year);
         
         const tripsByYear = {};
-        let totalTrips = 0;
+        let totalTrips = trips.length;
         
         trips.forEach((trip) => {
-            const year = trip.year;
-            if (!tripsByYear[year]) tripsByYear[year] = [];
-            tripsByYear[year].push(trip);
-            totalTrips++;
+            if (!tripsByYear[trip.year]) tripsByYear[trip.year] = [];
+            tripsByYear[trip.year].push(trip);
         });
         
         const totalTripsEl = document.getElementById('totalTrips');
         if (totalTripsEl) totalTripsEl.textContent = totalTrips;
         displayTrips(tripsByYear);
         
-        const photos = await getLocalData(DB_KEYS.PHOTOS);
+        // Pegar total de fotos
+        const photosSnapshot = await getDocs(collection(db, "photos"));
         const totalPhotosEl = document.getElementById('totalPhotos');
-        if (totalPhotosEl) totalPhotosEl.textContent = photos.length;
+        if (totalPhotosEl) totalPhotosEl.textContent = photosSnapshot.docs.length;
         
     } catch (error) {
+        console.error(error);
         showNotification('Erro ao carregar viagens.', 'error');
     }
 }
@@ -238,25 +184,23 @@ function displayTrips(tripsByYear) {
 if (searchInput) {
     searchInput.addEventListener('input', (e) => {
         const searchTerm = e.target.value.toLowerCase();
-        const tripItems = document.querySelectorAll('.trip-item');
-        tripItems.forEach(item => {
-            const text = item.textContent.toLowerCase();
-            item.style.display = text.includes(searchTerm) ? 'block' : 'none';
+        document.querySelectorAll('.trip-item').forEach(item => {
+            item.style.display = item.textContent.toLowerCase().includes(searchTerm) ? 'block' : 'none';
         });
     });
 }
 
 // ==========================================
-// EXIBIR DETALHES (Capa Nova + Trocar PDF)
+// EXIBIR DETALHES DA VIAGEM
 // ==========================================
 async function displayTripDetails(trip) {
     currentTrip = trip;
     const people = trip.people ? trip.people.split(',').map(p => p.trim()) : ['Pessoa 1', 'Pessoa 2'];
     
-    const coverUrlRender = getDisplayUrl(trip.coverData || trip.coverImage);
-    const pdfUrlRender = getDisplayUrl(trip.pdfData || trip.pdfUrl);
+    // Agora só pegamos as URLs que vieram do Firestore
+    const coverUrlRender = trip.coverImage || '';
+    const pdfUrlRender = trip.pdfUrl || '';
 
-    // Mágica da Capa: Vira um banner no Header!
     const headerStyle = coverUrlRender 
         ? `background: linear-gradient(rgba(15, 23, 42, 0.7), rgba(15, 23, 42, 0.9)), url('${coverUrlRender}') center/cover; padding: 40px 30px; border-radius: 16px; border: none; margin-bottom: 20px; box-shadow: var(--shadow-lg);`
         : ``;
@@ -358,7 +302,7 @@ async function displayTripDetails(trip) {
         });
     });
     
-    // Trocar PDF Listener
+    // Trocar PDF
     const editPdfBtn = document.getElementById('editPdfBtn');
     const editPdfInput = document.getElementById('editPdfInput');
     if (editPdfBtn && editPdfInput) {
@@ -368,14 +312,15 @@ async function displayTripDetails(trip) {
             if (!file) return;
             
             editPdfBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Atualizando...';
-            
-            let trips = await getLocalData(DB_KEYS.TRIPS);
-            const tripIndex = trips.findIndex(t => t.id === trip.id);
-            if (tripIndex !== -1) {
-                trips[tripIndex].pdfData = file;
-                await saveLocalData(DB_KEYS.TRIPS, trips);
+            try {
+                const newUrl = await uploadFileToStorage(file, 'pdfs');
+                await updateDoc(doc(db, "trips", trip.id), { pdfUrl: newUrl });
                 showNotification('Itinerário PDF atualizado!', 'success');
-                displayTripDetails(trips[tripIndex]); // Recarrega a viagem com o novo PDF
+                trip.pdfUrl = newUrl;
+                displayTripDetails(trip);
+            } catch (err) {
+                showNotification('Erro ao atualizar PDF.', 'error');
+                editPdfBtn.innerHTML = '<i class="fas fa-sync-alt"></i> Trocar PDF';
             }
         });
     }
@@ -383,7 +328,7 @@ async function displayTripDetails(trip) {
     if (pdfUrlRender) loadPDF(pdfUrlRender);
     await loadPhotos(trip.id);
     
-    // Botões
+    // Modais e Botões
     const addPhotoBtn = document.getElementById('addPhotoBtn');
     if (addPhotoBtn) addPhotoBtn.addEventListener('click', () => document.getElementById('addPhotosModal').classList.add('active'));
     
@@ -399,30 +344,20 @@ async function displayTripDetails(trip) {
         });
     }
     
+    // Deletar Viagem Inteira do Firestore
     const deleteTripBtn = document.getElementById('deleteTripBtn');
     if (deleteTripBtn) {
         deleteTripBtn.addEventListener('click', async () => {
             if (confirm('Tem certeza que deseja deletar esta viagem para sempre?')) {
-                let trips = await getLocalData(DB_KEYS.TRIPS);
-                trips = trips.filter(t => t.id !== trip.id);
-                await saveLocalData(DB_KEYS.TRIPS, trips);
-                
-                let items = await getLocalData(DB_KEYS.CHECKLIST);
-                items = items.filter(i => i.tripId !== trip.id);
-                await saveLocalData(DB_KEYS.CHECKLIST, items);
-                
-                let photos = await getLocalData(DB_KEYS.PHOTOS);
-                photos = photos.filter(p => p.tripId !== trip.id);
-                await saveLocalData(DB_KEYS.PHOTOS, photos);
-
-                let places = await getLocalData(DB_KEYS.PLACES);
-                places = places.filter(p => p.tripId !== trip.id);
-                await saveLocalData(DB_KEYS.PLACES, places);
-                
-                showNotification('Viagem arquivada/deletada com sucesso!');
-                tripContainer.innerHTML = `<div class="welcome-message"><i class="fas fa-trash-alt" style="font-size: 4rem; color: var(--text-tertiary); margin-bottom: 20px;"></i><h2>Aventura Excluída</h2><p>Selecione outra aventura no menu lateral</p></div>`;
-                currentMap = null;
-                loadTrips();
+                try {
+                    await deleteDoc(doc(db, "trips", trip.id));
+                    showNotification('Viagem deletada com sucesso!');
+                    tripContainer.innerHTML = `<div class="welcome-message"><i class="fas fa-trash-alt" style="font-size: 4rem; color: var(--text-tertiary); margin-bottom: 20px;"></i><h2>Aventura Excluída</h2><p>Selecione outra aventura no menu lateral</p></div>`;
+                    currentMap = null;
+                    loadTrips();
+                } catch(err) {
+                    showNotification('Erro ao deletar.', 'error');
+                }
             }
         });
     }
@@ -431,20 +366,20 @@ async function displayTripDetails(trip) {
 }
 
 // ==========================================
-// MAPAS & LOCAIS PERSONALIZADOS
+// MAPAS E LOCAIS
 // ==========================================
 async function initMapAndPlaces(trip) {
     const mapDiv = document.getElementById('map');
     if (!mapDiv) return;
-
     if (currentMap) { currentMap.remove(); currentMap = null; }
 
     currentMap = L.map('map');
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(currentMap);
     markersLayer = L.layerGroup().addTo(currentMap);
 
-    const allPlaces = await getLocalData(DB_KEYS.PLACES);
-    const tripPlaces = allPlaces.filter(p => p.tripId === trip.id);
+    const q = query(collection(db, "places"), where("tripId", "==", trip.id));
+    const querySnapshot = await getDocs(q);
+    const tripPlaces = querySnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
 
     if (tripPlaces.length === 0) {
         try {
@@ -470,7 +405,6 @@ function setupAddPlaceFeature(trip) {
     const input = document.getElementById('newPlaceInput');
     const btn = document.getElementById('addPlaceBtn');
     const container = document.getElementById('mapSearchContainer');
-    
     if (!input || !btn || !container) return;
 
     let box = document.getElementById('suggestionsBox');
@@ -506,20 +440,18 @@ function setupAddPlaceFeature(trip) {
                     item.addEventListener('click', async () => {
                         box.style.display = 'none'; 
                         newInput.value = '';
-                        const places = await getLocalData(DB_KEYS.PLACES);
-                        places.push({
-                            id: generateId(), tripId: trip.id, name: f.properties.name || val,
+                        await addDoc(collection(db, "places"), {
+                            tripId: trip.id, name: f.properties.name || val,
                             lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0],
                             icon: document.getElementById('markerIcon').value, color: document.getElementById('markerColor').value
                         });
-                        await saveLocalData(DB_KEYS.PLACES, places);
                         showNotification('Local salvo no mapa!', 'success');
                         initMapAndPlaces(trip);
                     });
                     box.appendChild(item);
                 });
             } else { box.style.display = 'none'; }
-        } catch(err) { console.error('Erro na busca', err); }
+        } catch(err) { console.error(err); }
     }, 500));
 
     btn.onclick = async () => {
@@ -532,13 +464,11 @@ function setupAddPlaceFeature(trip) {
             const data = await res.json();
             if (data.features && data.features.length > 0) {
                 const f = data.features[0];
-                const places = await getLocalData(DB_KEYS.PLACES);
-                places.push({
-                    id: generateId(), tripId: trip.id, name: f.properties.name || val,
+                await addDoc(collection(db, "places"), {
+                    tripId: trip.id, name: f.properties.name || val,
                     lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0],
                     icon: document.getElementById('markerIcon').value, color: document.getElementById('markerColor').value
                 });
-                await saveLocalData(DB_KEYS.PLACES, places);
                 newInput.value = '';
                 showNotification('Local salvo no mapa!', 'success');
                 initMapAndPlaces(trip);
@@ -552,7 +482,7 @@ function setupAddPlaceFeature(trip) {
     });
 }
 
-async function renderPlacesList(places) {
+function renderPlacesList(places) {
     const listDiv = document.getElementById('placesList');
     listDiv.innerHTML = '';
     places.forEach(p => {
@@ -562,9 +492,7 @@ async function renderPlacesList(places) {
         
         badge.querySelector('.del-place').addEventListener('click', async (e) => {
             e.stopPropagation(); 
-            let allPlaces = await getLocalData(DB_KEYS.PLACES);
-            allPlaces = allPlaces.filter(place => place.id !== p.id);
-            await saveLocalData(DB_KEYS.PLACES, allPlaces);
+            await deleteDoc(doc(db, "places", p.id));
             showNotification('Local removido.', 'info');
             initMapAndPlaces(currentTrip);
         });
@@ -579,16 +507,11 @@ async function renderPlacesList(places) {
 }
 
 // ==========================================
-// OUTRAS TABS E MODAIS
+// TABS: PDF, CHECKLIST, FOTOS
 // ==========================================
-
-// CORREÇÃO: Consertado o carregamento do PDFJS
 async function loadPDF(url) {
     const pdfjsLib = window.pdfjsLib || window['pdfjs-dist/build/pdf'];
-    if (!pdfjsLib) {
-        showNotification('Erro: Biblioteca de PDF não encontrada.', 'error');
-        return;
-    }
+    if (!pdfjsLib) return;
     
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     try {
@@ -601,15 +524,13 @@ async function loadPDF(url) {
         const nextBtn = document.getElementById('nextPage');
         if (prevBtn) prevBtn.onclick = () => { if (currentPage > 1) { currentPage--; renderPage(currentPage); } };
         if (nextBtn) nextBtn.onclick = () => { if (currentPage < pdfDoc.numPages) { currentPage++; renderPage(currentPage); } };
-    } catch (error) {
-        console.error("Erro ao carregar PDF:", error);
-    }
+    } catch (error) { console.error("Erro PDF", error); }
 }
 
 async function renderPage(num, scale = 1.5) {
     if (!pdfDoc) return;
     const canvas = document.getElementById('pdfCanvas');
-    if (!canvas) return; // CORREÇÃO: Impede crash caso o usuário mude de aba antes de renderizar
+    if (!canvas) return;
     
     const page = await pdfDoc.getPage(num);
     const viewport = page.getViewport({ scale });
@@ -621,8 +542,10 @@ async function renderPage(num, scale = 1.5) {
 
 async function loadChecklist(tripId, people) {
     try {
-        const allItems = await getLocalData(DB_KEYS.CHECKLIST);
-        const tripItemsArray = allItems.filter(item => item.tripId === tripId);
+        const q = query(collection(db, "checklist"), where("tripId", "==", tripId));
+        const querySnapshot = await getDocs(q);
+        const tripItemsArray = querySnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+
         const items = { comum: [], person1: [], person2: [] };
         let total = 0, checkedCount = 0;
         
@@ -639,12 +562,7 @@ async function loadChecklist(tripId, people) {
         
         const sectionsDiv = document.getElementById('checklistSections');
         sectionsDiv.innerHTML = '';
-        
-        const sections = [
-            { key: 'comum', title: `📦 Itens Comuns` },
-            { key: 'person1', title: `👤 ${people[0]}` },
-            { key: 'person2', title: `👤 ${people[1]}` }
-        ];
+        const sections = [ { key: 'comum', title: `📦 Itens Comuns` }, { key: 'person1', title: `👤 ${people[0]}` }, { key: 'person2', title: `👤 ${people[1]}` } ];
         
         sections.forEach(section => {
             const sectionItems = items[section.key];
@@ -672,26 +590,19 @@ async function loadChecklist(tripId, people) {
                     `;
                     
                     itemDiv.querySelector('.item-checkbox').addEventListener('change', async (e) => {
-                        let currentItems = await getLocalData(DB_KEYS.CHECKLIST);
-                        const index = currentItems.findIndex(i => i.id === item.id);
-                        if (index !== -1) {
-                            currentItems[index].checked = e.target.checked;
-                            await saveLocalData(DB_KEYS.CHECKLIST, currentItems);
-                            loadChecklist(tripId, people);
-                        }
+                        await updateDoc(doc(db, "checklist", item.id), { checked: e.target.checked });
+                        loadChecklist(tripId, people);
                     });
                     
                     itemDiv.querySelector('.delete-item-btn').addEventListener('click', async () => {
-                        let currentItems = await getLocalData(DB_KEYS.CHECKLIST);
-                        currentItems = currentItems.filter(i => i.id !== item.id);
-                        await saveLocalData(DB_KEYS.CHECKLIST, currentItems);
+                        await deleteDoc(doc(db, "checklist", item.id));
                         loadChecklist(tripId, people);
                     });
                     itemsContainer.appendChild(itemDiv);
                 });
             }
         });
-    } catch (error) {}
+    } catch (error) { console.error("Erro Checklist", error); }
 }
 
 async function loadPhotos(tripId) {
@@ -699,10 +610,11 @@ async function loadPhotos(tripId) {
     if (!gallery) return;
     
     try {
-        const allPhotos = await getLocalData(DB_KEYS.PHOTOS);
-        const tripPhotos = allPhotos
-            .filter(p => p.tripId === tripId)
-            .sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
+        const q = query(collection(db, "photos"), where("tripId", "==", tripId));
+        const querySnapshot = await getDocs(q);
+        // Pega fotos e ordena no JS por data de upload
+        let tripPhotos = querySnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        tripPhotos.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
         
         gallery.innerHTML = '';
         
@@ -712,49 +624,41 @@ async function loadPhotos(tripId) {
             tripPhotos.forEach((photo) => {
                 const photoDiv = document.createElement('div');
                 photoDiv.className = 'gallery-item';
-                photoDiv.style.position = 'relative'; // Necessário para a lixeira ficar por cima
+                photoDiv.style.position = 'relative';
                 
                 photoDiv.innerHTML = `<img src="${photo.url}" alt="Foto" style="width:100%; height:100%; object-fit:cover; border-radius: 8px;">`;
                 
-                // Criar botão de deletar (Lixeira)
                 const delBtn = document.createElement('button');
                 delBtn.innerHTML = '<i class="fas fa-trash"></i>';
                 delBtn.style.cssText = 'position: absolute; top: 8px; right: 8px; background: rgba(239, 68, 68, 0.9); color: white; border: none; border-radius: 50%; width: 32px; height: 32px; cursor: pointer; display: flex; align-items: center; justify-content: center; opacity: 0; transition: all 0.2s; box-shadow: 0 2px 5px rgba(0,0,0,0.3);';
                 
-                // Mostrar a lixeira só quando passar o mouse
                 photoDiv.addEventListener('mouseenter', () => delBtn.style.opacity = '1');
                 photoDiv.addEventListener('mouseleave', () => delBtn.style.opacity = '0');
                 
                 delBtn.addEventListener('click', async (e) => {
-                    e.stopPropagation(); // Impede a foto de abrir quando clica na lixeira
+                    e.stopPropagation();
                     if (confirm('Tem certeza que deseja apagar esta foto?')) {
-                        let currentPhotos = await getLocalData(DB_KEYS.PHOTOS);
-                        currentPhotos = currentPhotos.filter(p => p.id !== photo.id);
-                        await saveLocalData(DB_KEYS.PHOTOS, currentPhotos);
+                        await deleteDoc(doc(db, "photos", photo.id));
+                        // Nota: não apaga do Storage automático aqui pra simplificar, mas limpa a tela perfeitamente.
                         showNotification('Foto apagada.', 'info');
                         loadPhotos(tripId);
-                        
-                        // Atualiza o contador de fotos na barra lateral
-                        const totalPhotosEl = document.getElementById('totalPhotos');
-                        if (totalPhotosEl) totalPhotosEl.textContent = currentPhotos.length;
                     }
                 });
                 
                 photoDiv.appendChild(delBtn);
-
-                // Abre a foto se clicar nela (e não na lixeira)
                 photoDiv.addEventListener('click', () => {
                     const win = window.open();
                     win.document.write(`<iframe src="${photo.url}" frameborder="0" style="border:0; top:0px; left:0px; bottom:0px; right:0px; width:100%; height:100%;" allowfullscreen></iframe>`);
                 });
-                
                 gallery.appendChild(photoDiv);
             });
         }
-    } catch (error) {}
+    } catch (error) { console.error("Erro Fotos", error); }
 }
 
-// Modais
+// ==========================================
+// MODAIS DE INSERÇÃO
+// ==========================================
 const modals = ['addTripModal', 'addPhotosModal', 'addItemModal'];
 modals.forEach(modalId => {
     const modal = document.getElementById(modalId);
@@ -766,100 +670,100 @@ modals.forEach(modalId => {
 
 document.getElementById('addTripBtn').addEventListener('click', () => document.getElementById('addTripModal').classList.add('active'));
 
+// Adicionar Nova Viagem
 document.getElementById('addTripForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    
-    const tripName = document.getElementById('tripName').value;
-    const tripYear = parseInt(document.getElementById('tripYear').value);
-    const rawDate = document.getElementById('tripDate').value;
-    const tripDescription = document.getElementById('tripDescription').value;
-    const tripLocation = document.getElementById('tripLocation').value;
-    const tripPeople = document.getElementById('tripPeople').value;
-    const tripPdf = document.getElementById('tripPdf').files[0];
-    const tripPdfUrl = document.getElementById('tripPdfUrl').value;
-    const tripCoverImage = document.getElementById('tripCoverImage').files[0];
-    const tripCoverUrl = document.getElementById('tripCoverUrl').value;
-    
-    // Converte a data do calendário (AAAA-MM-DD) para BR (DD/MM/AAAA)
-    let formattedDate = rawDate;
-    if (rawDate.includes('-') && rawDate.length === 10) {
-        const [year, month, day] = rawDate.split('-');
-        formattedDate = `${day}/${month}/${year}`;
-    }
+    const btnSalvar = e.target.querySelector('button[type="submit"]');
+    btnSalvar.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Salvando...';
+    btnSalvar.disabled = true;
 
     try {
-        let pdfUrl = tripPdfUrl;
-        let coverImage = tripCoverUrl;
+        const tripName = document.getElementById('tripName').value;
+        const tripYear = parseInt(document.getElementById('tripYear').value);
+        let rawDate = document.getElementById('tripDate').value;
+        if (rawDate.includes('-') && rawDate.length === 10) {
+            const [y, m, d] = rawDate.split('-'); rawDate = `${d}/${m}/${y}`;
+        }
         
-        if (tripPdf) pdfUrl = await fileToBase64(tripPdf);
-        if (tripCoverImage) coverImage = await fileToBase64(tripCoverImage);
+        let pdfUrl = document.getElementById('tripPdfUrl').value;
+        let coverUrl = document.getElementById('tripCoverUrl').value;
         
-        const newTrip = {
-            id: generateId(),
+        const tripPdf = document.getElementById('tripPdf').files[0];
+        const tripCoverImage = document.getElementById('tripCoverImage').files[0];
+
+        // Faz Uploads para o Firebase Storage se tiver arquivos
+        if (tripPdf) pdfUrl = await uploadFileToStorage(tripPdf, 'pdfs');
+        if (tripCoverImage) coverUrl = await uploadFileToStorage(tripCoverImage, 'covers');
+        
+        // Salva Documento no Firestore
+        await addDoc(collection(db, "trips"), {
             name: tripName,
             year: tripYear,
-            date: formattedDate, // Usa a data formatada
-            description: tripDescription,
-            location: tripLocation,
-            people: tripPeople,
+            date: rawDate,
+            description: document.getElementById('tripDescription').value,
+            location: document.getElementById('tripLocation').value,
+            people: document.getElementById('tripPeople').value,
             pdfUrl: pdfUrl || '',
-            coverImage: coverImage || '',
+            coverImage: coverUrl || '',
             createdAt: new Date().toISOString()
-        };
+        });
         
-        const trips = await getLocalData(DB_KEYS.TRIPS);
-        trips.push(newTrip);
-        
-        await saveLocalData(DB_KEYS.TRIPS, trips);
         showNotification('Viagem adicionada com sucesso!');
         document.getElementById('addTripModal').classList.remove('active');
         document.getElementById('addTripForm').reset();
         loadTrips();
 
-    } catch (error) { showNotification('Erro ao adicionar viagem.', 'error'); }
+    } catch (error) { 
+        console.error(error);
+        showNotification('Erro ao adicionar viagem.', 'error'); 
+    } finally {
+        btnSalvar.innerHTML = '<i class="fas fa-save"></i> Salvar';
+        btnSalvar.disabled = false;
+    }
 });
 
+// Adicionar Fotos
 document.getElementById('uploadPhotosBtn').addEventListener('click', async () => {
     const files = document.getElementById('photosInput').files;
-    if (files.length === 0 || !currentTrip) { showNotification('Selecione fotos e uma viagem', 'error'); return; }
+    if (files.length === 0 || !currentTrip) { showNotification('Selecione fotos', 'error'); return; }
     
     const progress = document.getElementById('uploadProgress');
     const fill = document.getElementById('progressFill');
     const text = document.getElementById('progressText');
     const btn = document.getElementById('uploadPhotosBtn');
     
-    if(progress) progress.style.display = 'block';
+    progress.style.display = 'block';
     btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Salvando...';
     btn.disabled = true;
     
     try {
-        let photos = await getLocalData(DB_KEYS.PHOTOS);
         for (let i = 0; i < files.length; i++) {
             const file = files[i];
-            const base64Url = await fileToBase64(file);
-            
-            photos.push({ id: generateId(), tripId: currentTrip.id, url: base64Url, uploadedAt: new Date().toISOString() });
+            // 1. Upload pro Firebase Storage
+            const url = await uploadFileToStorage(file, `photos/${currentTrip.id}`);
+            // 2. Salva link no Firestore
+            await addDoc(collection(db, "photos"), {
+                tripId: currentTrip.id,
+                url: url,
+                uploadedAt: new Date().toISOString()
+            });
             
             const percent = ((i + 1) / files.length) * 100;
-            if(fill) fill.style.width = percent + '%';
-            if(text) text.textContent = `${i + 1} / ${files.length}`;
+            fill.style.width = percent + '%';
+            text.textContent = `${i + 1} / ${files.length}`;
         }
         
-        await saveLocalData(DB_KEYS.PHOTOS, photos);
         showNotification('Fotos enviadas!');
         document.getElementById('addPhotosModal').classList.remove('active');
         document.getElementById('photosInput').value = '';
-        if(progress) progress.style.display = 'none';
-        if(fill) fill.style.width = '0%';
-        btn.innerHTML = '<i class="fas fa-upload"></i> Iniciar Upload';
-        btn.disabled = false;
+        progress.style.display = 'none'; fill.style.width = '0%';
         
         loadPhotos(currentTrip.id);
-        loadTrips();
-
+        loadTrips(); // atualiza counter sidebar
     } catch (error) {
         showNotification('Erro ao salvar foto.', 'error');
-        btn.innerHTML = '<i class="fas fa-upload"></i> Iniciar Upload';
+    } finally {
+        btn.innerHTML = '<i class="fas fa-upload"></i> Upload';
         btn.disabled = false;
     }
 });
@@ -867,19 +771,21 @@ document.getElementById('uploadPhotosBtn').addEventListener('click', async () =>
 const browsePhotosBtn = document.getElementById('browsePhotos');
 if(browsePhotosBtn) browsePhotosBtn.addEventListener('click', () => document.getElementById('photosInput').click());
 
+// Adicionar Item Checklist
 const addItemForm = document.getElementById('addItemForm');
 if (addItemForm) {
     addItemForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (!currentTrip) { showNotification('Selecione uma viagem', 'error'); return; }
-        
-        const itemName = document.getElementById('itemName').value;
-        const itemCategory = document.getElementById('itemCategory').value;
+        if (!currentTrip) return;
         
         try {
-            const items = await getLocalData(DB_KEYS.CHECKLIST);
-            items.push({ id: generateId(), tripId: currentTrip.id, name: itemName, category: itemCategory, checked: false, createdAt: new Date().toISOString() });
-            await saveLocalData(DB_KEYS.CHECKLIST, items);
+            await addDoc(collection(db, "checklist"), {
+                tripId: currentTrip.id,
+                name: document.getElementById('itemName').value,
+                category: document.getElementById('itemCategory').value,
+                checked: false,
+                createdAt: new Date().toISOString()
+            });
             
             showNotification('Item adicionado!');
             document.getElementById('addItemModal').classList.remove('active');
@@ -893,4 +799,5 @@ if (addItemForm) {
 
 window.addEventListener('resize', () => { if (window.innerWidth > 768) sidebar.classList.remove('open'); });
 
+// Inicializar carregamento principal
 loadTrips();
